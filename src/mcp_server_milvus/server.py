@@ -44,6 +44,7 @@ class MilvusConnector:
         limit: int = 5,
         output_fields: Optional[list[str]] = None,
         drop_ratio: float = 0.2,
+        text_field: str = "sparse",
     ) -> list[dict]:
         """
         Perform full text search on a collection.
@@ -54,6 +55,7 @@ class MilvusConnector:
             limit: Maximum number of results
             output_fields: Fields to return in results
             drop_ratio: Proportion of low-frequency terms to ignore (0.0-1.0)
+            text_field: Name of the sparse/BM25 field to search against
         """
         try:
             search_params = {"params": {"drop_ratio_search": drop_ratio}}
@@ -61,7 +63,7 @@ class MilvusConnector:
             results = self.client.search(
                 collection_name=collection_name,
                 data=[query_text],
-                anns_field="sparse",
+                anns_field=text_field,
                 limit=limit,
                 output_fields=output_fields,
                 search_params=search_params,
@@ -601,17 +603,19 @@ mcp = FastMCP(
 async def milvus_text_search(
     collection_name: str,
     query_text: str,
+    text_field: str = "sparse",
     limit: int = 5,
     output_fields: Optional[list[str]] = None,
     drop_ratio: float = 0.2,
     ctx: Context = None,
 ) -> str:
     """
-    Search for documents using full text search in a Milvus collection.
+    Search for documents using full text search (BM25/sparse) in a Milvus collection.
 
     Args:
         collection_name: Name of the collection to search
         query_text: Text to search for
+        text_field: Name of the sparse/BM25 field in the collection (default: "sparse")
         limit: Maximum number of results to return
         output_fields: Fields to include in results
         drop_ratio: Proportion of low-frequency terms to ignore (0.0-1.0)
@@ -624,6 +628,7 @@ async def milvus_text_search(
             limit=limit,
             output_fields=output_fields,
             drop_ratio=drop_ratio,
+            text_field=text_field,
         )
 
         output = (
@@ -689,10 +694,10 @@ async def milvus_query(
 async def milvus_vector_search(
     collection_name: str,
     query_text: str,
-    vector_field: str = "vector",
+    vector_field: str = "embedding",
     limit: int = 5,
     output_fields: Optional[list[str]] = None,
-    metric_type: str = "COSINE",
+    metric_type: str = "IP",
     filter_expr: Optional[str] = None,
     ctx: Context = None,
 ) -> str:
@@ -703,10 +708,10 @@ async def milvus_vector_search(
     Args:
         collection_name: Name of the collection to search
         query_text: Plain text query to embed and search with
-        vector_field: Field containing vectors to search (default: "vector")
+        vector_field: Field containing vectors to search (default: "embedding")
         limit: Maximum number of results (default: 5)
         output_fields: Fields to include in results
-        metric_type: Distance metric — COSINE, L2, or IP (default: "COSINE")
+        metric_type: Distance metric — must match the collection's index metric (IP, COSINE, L2) (default: "IP")
         filter_expr: Optional scalar filter expression
     """
     try:
@@ -789,7 +794,7 @@ async def milvus_text_similarity_search(
     anns_field: str,
     limit: int = 5,
     output_fields: Optional[list[str]] = None,
-    metric_type: str = "COSINE",
+    metric_type: str = "IP",
     filter_expr: Optional[str] = None,
     ctx: Context = None,
 ) -> str:
@@ -802,7 +807,7 @@ async def milvus_text_similarity_search(
         anns_field: Field name for text search
         limit: Maximum number of results
         output_fields: Fields to include in results
-        metric_type: Distance metric (COSINE, L2, IP)
+        metric_type: Distance metric — must match the collection's index metric (IP, COSINE, L2) (default: "IP")
         filter_expr: Optional filter expression
     """
     try:
