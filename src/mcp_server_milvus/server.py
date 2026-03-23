@@ -5,12 +5,14 @@ from typing import Any, AsyncIterator, Optional, List
 from dotenv import load_dotenv
 import json
 from mcp.server.fastmcp.server import FastMCP, Context
+from mcp.server.transport_security import TransportSecuritySettings
 from pymilvus import (
     MilvusClient,
     DataType,
     AnnSearchRequest,
     RRFRanker,
 )
+from mcp_server_milvus.embeddings import EmbeddingModel
 
 
 class MilvusConnector:
@@ -560,8 +562,9 @@ class MilvusConnector:
 
 
 class MilvusContext:
-    def __init__(self, connector: MilvusConnector):
+    def __init__(self, connector: MilvusConnector, embedding_model: EmbeddingModel):
         self.connector = connector
+        self.embedding_model = embedding_model
 
 
 @asynccontextmanager
@@ -574,14 +577,24 @@ async def server_lifespan(server: FastMCP) -> AsyncIterator[MilvusContext]:
         token=config.get("milvus_token"),
         db_name=config.get("db_name", "default"),
     )
+    embedding_model = EmbeddingModel(
+        model_name=config.get("embedding_model", "nomic-ai/nomic-embed-text-v1.5")
+    )
 
     try:
-        yield MilvusContext(connector)
+        yield MilvusContext(connector, embedding_model)
     finally:
         pass
 
 
-mcp = FastMCP(name="Milvus", lifespan=server_lifespan)
+mcp = FastMCP(
+        name="Milvus",
+        lifespan=server_lifespan,
+        transport_security=TransportSecuritySettings(
+            enable_dns_rebinding_protection=False,
+        )
+)
+
 
 
 @mcp.tool()
@@ -675,7 +688,7 @@ async def milvus_query(
 @mcp.tool()
 async def milvus_vector_search(
     collection_name: str,
-    vector: list[float],
+    query_text: str,
     vector_field: str = "vector",
     limit: int = 5,
     output_fields: Optional[list[str]] = None,
@@ -684,20 +697,22 @@ async def milvus_vector_search(
     ctx: Context = None,
 ) -> str:
     """
-    Perform vector similarity search on a collection.
+    Convert query_text to a vector using the configured embedding model and
+    perform dense vector similarity search on a Milvus collection.
 
     Args:
         collection_name: Name of the collection to search
-        vector: Query vector
-        vector_field: Field containing vectors to search
-        limit: Maximum number of results
+        query_text: Plain text query to embed and search with
+        vector_field: Field containing vectors to search (default: "vector")
+        limit: Maximum number of results (default: 5)
         output_fields: Fields to include in results
-        metric_type: Distance metric (COSINE, L2, IP)
-        filter_expr: Optional filter expression
+        metric_type: Distance metric — COSINE, L2, or IP (default: "COSINE")
+        filter_expr: Optional scalar filter expression
     """
     try:
-        connector = ctx.request_context.lifespan_context.connector
-        results = await connector.vector_search(
+        lifespan = ctx.request_context.lifespan_context
+        vector = lifespan.embedding_model.embed_query(query_text)
+        results = await lifespan.connector.vector_search(
             collection_name=collection_name,
             vector=vector,
             vector_field=vector_field,
@@ -707,7 +722,7 @@ async def milvus_vector_search(
             filter_expr=filter_expr,
         )
 
-        output = f"Vector search results for '{collection_name}':\n\n"
+        output = f"Vector search results for '{query_text}' in '{collection_name}':\n\n"
         for result in results:
             output += f"{result}\n\n"
 
@@ -721,7 +736,6 @@ async def milvus_hybrid_search(
     collection_name: str,
     query_text: str,
     text_field: str,
-    vector: list[float],
     vector_field: str,
     limit: int = 5,
     output_fields: Optional[list[str]] = None,
@@ -729,22 +743,24 @@ async def milvus_hybrid_search(
     ctx: Context = None,
 ) -> str:
     """
-    Perform hybrid search combining text and vector search.
+    Convert query_text to a vector using the configured embedding model, then
+    perform hybrid search combining BM25 sparse search and dense vector search,
+    fused with Reciprocal Rank Fusion (RRF) ranking.
 
     Args:
         collection_name: Name of collection to search
-        query_text: Text query for BM25 search
-        text_field: Field name for text search
-        vector: Query vector for dense vector search
-        vector_field: Field name for vector search
-        limit: Maximum number of results
+        query_text: Plain text query — used for both BM25 and embedding
+        text_field: Name of the sparse/BM25 field in the collection
+        vector_field: Name of the dense vector field in the collection
+        limit: Maximum number of results (default: 5)
         output_fields: Fields to return in results
-        filter_expr: Optional filter expression
+        filter_expr: Optional scalar filter expression
     """
     try:
-        connector = ctx.request_context.lifespan_context.connector
+        lifespan = ctx.request_context.lifespan_context
+        vector = lifespan.embedding_model.embed_query(query_text)
 
-        results = await connector.hybrid_search(
+        results = await lifespan.connector.hybrid_search(
             collection_name=collection_name,
             query_text=query_text,
             text_field=text_field,
@@ -1005,6 +1021,12 @@ def parse_arguments():
     parser.add_argument(
         "--port", type=int, default=8000, help="Port number for SSE server"
     )
+    parser.add_argument(
+        "--embedding-model",
+        type=str,
+        default="nomic-ai/nomic-embed-text-v1.5",
+        help="HuggingFace model ID used for client-side text embedding",
+    )
     return parser.parse_args()
 
 
@@ -1016,10 +1038,11 @@ def main():
         "milvus_uri": os.environ.get("MILVUS_URI", args.milvus_uri),
         "milvus_token": os.environ.get("MILVUS_TOKEN", args.milvus_token),
         "db_name": os.environ.get("MILVUS_DB", args.milvus_db),
+        "embedding_model": os.environ.get("EMBEDDING_MODEL", args.embedding_model),
     }
     if args.sse:
         mcp.settings.port = args.port
-        mcp.settings.host = "localhost"
+        mcp.settings.host = "0.0.0.0"
         mcp.run(transport="sse")
     else:
         mcp.run()

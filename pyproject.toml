@@ -10,6 +10,7 @@ dependencies = [
     "click>=8.0.0",
     "ruff>=0.11.0",
     "python-dotenv>=1.0.0",
+    "sentence-transformers>=2.7.0",
 ]
 
 [project.scripts]
