@@ -11,11 +11,24 @@ from pymilvus import (
     AnnSearchRequest,
     RRFRanker,
 )
+from sentence_transformers import SentenceTransformer
+
+_embedding_model: Optional[SentenceTransformer] = None
+
+
+def _get_embedding_model() -> SentenceTransformer:
+    """Return a cached SentenceTransformer instance (loaded once per process)."""
+    global _embedding_model
+    if _embedding_model is None:
+        _embedding_model = SentenceTransformer(
+            "nomic-ai/nomic-embed-text-v1.5", trust_remote_code=True
+        )
+    return _embedding_model
 
 
 class MilvusConnector:
     def __init__(
-        self, uri: str, token: Optional[str] = None, db_name: Optional[str] = "default"
+        self, uri: str, token: Optional[str] = None, db_name: Optional[str] = "FRAG"
     ):
         self.uri = uri
         self.token = token
@@ -42,6 +55,7 @@ class MilvusConnector:
         limit: int = 5,
         output_fields: Optional[list[str]] = None,
         drop_ratio: float = 0.2,
+        sparse_field: str = "sparse_embedding",
     ) -> list[dict]:
         """
         Perform full text search on a collection.
@@ -52,14 +66,18 @@ class MilvusConnector:
             limit: Maximum number of results
             output_fields: Fields to return in results
             drop_ratio: Proportion of low-frequency terms to ignore (0.0-1.0)
+            sparse_field: Name of the sparse vector field (default: "sparse_embedding")
         """
         try:
-            search_params = {"params": {"drop_ratio_search": drop_ratio}}
+            search_params = {
+                "metric_type": "BM25",
+                "params": {"drop_ratio_search": drop_ratio},
+            }
 
             results = self.client.search(
                 collection_name=collection_name,
                 data=[query_text],
-                anns_field="sparse",
+                anns_field=sparse_field,
                 limit=limit,
                 output_fields=output_fields,
                 search_params=search_params,
@@ -143,11 +161,14 @@ class MilvusConnector:
             anns_field: Field name for text search
             limit: Maximum number of results
             output_fields: Fields to return in results
-            metric_type: Distance metric (COSINE, L2, IP)
+            metric_type: Distance metric — use "BM25" for sparse fields, "COSINE"/"IP"/"L2" for dense
             filter_expr: Optional filter expression
         """
         try:
-            search_params = {"metric_type": metric_type, "params": {"nprobe": 10}}
+            if metric_type.upper() == "BM25":
+                search_params = {"metric_type": "BM25", "params": {"drop_ratio_search": 0.2}}
+            else:
+                search_params = {"metric_type": metric_type, "params": {"nprobe": 10}}
 
             results = self.client.search(
                 collection_name=collection_name,
@@ -172,6 +193,9 @@ class MilvusConnector:
         limit: int,
         output_fields: Optional[list[str]] = None,
         filter_expr: Optional[str] = None,
+        dense_metric_type: str = "IP",
+        sparse_drop_ratio: float = 0.2,
+        dense_ef: int = 128,
     ) -> list[dict]:
         """
         Perform hybrid search combining BM25 text search and vector search with RRF ranking.
@@ -185,10 +209,13 @@ class MilvusConnector:
             limit: Maximum number of results
             output_fields: Fields to return in results
             filter_expr: Optional filter expression
+            dense_metric_type: Metric for the dense search (default: "IP" for FRAG-Scraper)
+            sparse_drop_ratio: drop_ratio_search for BM25 (default: 0.2)
+            dense_ef: ef search param for HNSW (default: 128)
         """
         try:
-            sparse_params = {"params": {"nprobe": 10}}
-            dense_params = {"params": {"drop_ratio_build": 0.2}}
+            sparse_params = {"metric_type": "BM25", "params": {"drop_ratio_search": sparse_drop_ratio}}
+            dense_params = {"metric_type": dense_metric_type, "params": {"ef": dense_ef}}
             # BM25 search request
             sparse_request = AnnSearchRequest(
                 data=[query_text],
@@ -217,6 +244,103 @@ class MilvusConnector:
 
         except Exception as e:
             raise ValueError(f"Hybrid search failed: {str(e)}")
+
+    async def semantic_search(
+        self,
+        collection_name: str,
+        query_text: str,
+        limit: int = 5,
+        output_fields: Optional[list[str]] = None,
+        vector_field: str = "embedding",
+        metric_type: str = "IP",
+        filter_expr: Optional[str] = None,
+    ) -> list[dict]:
+        """
+        Dense vector search using nomic-embed-text-v1.5 to embed the query automatically.
+
+        Args:
+            collection_name: Name of collection to search
+            query_text: Natural language query to embed and search
+            limit: Maximum number of results
+            output_fields: Fields to return in results
+            vector_field: Name of the dense vector field (default: "embedding")
+            metric_type: Distance metric — use "IP" for FRAG-Scraper collections
+            filter_expr: Optional filter expression
+        """
+        import asyncio
+
+        loop = asyncio.get_event_loop()
+        model = _get_embedding_model()
+        query_vec = await loop.run_in_executor(
+            None,
+            lambda: model.encode(query_text, normalize_embeddings=True).tolist(),
+        )
+        return await self.vector_search(
+            collection_name=collection_name,
+            vector=query_vec,
+            vector_field=vector_field,
+            limit=limit,
+            output_fields=output_fields,
+            metric_type=metric_type,
+            filter_expr=filter_expr,
+        )
+
+    async def frag_hybrid_search(
+        self,
+        collection_name: str,
+        query_text: str,
+        limit: int = 10,
+        output_fields: Optional[list[str]] = None,
+        filter_expr: Optional[str] = None,
+        rrf_k: int = 60,
+    ) -> list[dict]:
+        """
+        Hybrid BM25 + dense search pre-configured for FRAG-Scraper collections.
+        Embeds query_text with nomic-embed-text-v1.5, then combines with BM25
+        full-text search using RRF re-ranking. All field names and metric types
+        are hard-wired to match FRAG-Scraper's schema.
+
+        Args:
+            collection_name: "azure_tickets" or "knowledge_base_articles"
+            query_text: Natural language search query
+            limit: Maximum number of results
+            output_fields: Fields to return in results
+            filter_expr: Optional Milvus boolean filter expression
+            rrf_k: RRF ranking constant (default: 60)
+        """
+        import asyncio
+
+        loop = asyncio.get_event_loop()
+        model = _get_embedding_model()
+        query_vec = await loop.run_in_executor(
+            None,
+            lambda: model.encode(query_text, normalize_embeddings=True).tolist(),
+        )
+
+        sparse_params = {"metric_type": "BM25", "params": {"drop_ratio_search": 0.2}}
+        dense_params = {"metric_type": "IP", "params": {"ef": 128}}
+
+        sparse_request = AnnSearchRequest(
+            data=[query_text],
+            anns_field="sparse_embedding",
+            param=sparse_params,
+            limit=limit,
+        )
+        dense_request = AnnSearchRequest(
+            data=[query_vec],
+            anns_field="embedding",
+            param=dense_params,
+            limit=limit,
+        )
+
+        return self.client.hybrid_search(
+            collection_name=collection_name,
+            reqs=[sparse_request, dense_request],
+            ranker=RRFRanker(rrf_k),
+            limit=limit,
+            output_fields=output_fields,
+            filter=filter_expr,
+        )
 
     async def create_collection(
         self,
@@ -572,7 +696,7 @@ async def server_lifespan(server: FastMCP) -> AsyncIterator[MilvusContext]:
     connector = MilvusConnector(
         uri=config.get("milvus_uri", "http://localhost:19530"),
         token=config.get("milvus_token"),
-        db_name=config.get("db_name", "default"),
+        db_name=config.get("db_name", "FRAG"),
     )
 
     try:
@@ -591,10 +715,11 @@ async def milvus_text_search(
     limit: int = 5,
     output_fields: Optional[list[str]] = None,
     drop_ratio: float = 0.2,
+    sparse_field: str = "sparse_embedding",
     ctx: Context = None,
 ) -> str:
     """
-    Search for documents using full text search in a Milvus collection.
+    Search for documents using BM25 full-text search in a Milvus collection.
 
     Args:
         collection_name: Name of the collection to search
@@ -602,6 +727,7 @@ async def milvus_text_search(
         limit: Maximum number of results to return
         output_fields: Fields to include in results
         drop_ratio: Proportion of low-frequency terms to ignore (0.0-1.0)
+        sparse_field: Name of the sparse vector field (default: "sparse_embedding" for FRAG-Scraper)
     """
     try:
         connector = ctx.request_context.lifespan_context.connector
@@ -611,6 +737,7 @@ async def milvus_text_search(
             limit=limit,
             output_fields=output_fields,
             drop_ratio=drop_ratio,
+            sparse_field=sparse_field,
         )
 
         output = (
@@ -676,7 +803,7 @@ async def milvus_query(
 async def milvus_vector_search(
     collection_name: str,
     vector: list[float],
-    vector_field: str = "vector",
+    vector_field: str = "embedding",
     limit: int = 5,
     output_fields: Optional[list[str]] = None,
     metric_type: str = "COSINE",
@@ -684,16 +811,19 @@ async def milvus_vector_search(
     ctx: Context = None,
 ) -> str:
     """
-    Perform vector similarity search on a collection.
+    Perform vector similarity search on a collection using a pre-computed query vector.
 
     Args:
         collection_name: Name of the collection to search
-        vector: Query vector
-        vector_field: Field containing vectors to search
+        vector: Query vector (pre-computed float list)
+        vector_field: Field containing vectors to search (default: "embedding" for FRAG-Scraper)
         limit: Maximum number of results
         output_fields: Fields to include in results
-        metric_type: Distance metric (COSINE, L2, IP)
+        metric_type: Distance metric — use "IP" for FRAG-Scraper collections (HNSW index built with IP)
         filter_expr: Optional filter expression
+
+    Note: For FRAG-Scraper collections, always use vector_field="embedding" and metric_type="IP".
+    If you do not have a pre-computed vector, use milvus_semantic_search instead.
     """
     try:
         connector = ctx.request_context.lifespan_context.connector
@@ -726,20 +856,28 @@ async def milvus_hybrid_search(
     limit: int = 5,
     output_fields: Optional[list[str]] = None,
     filter_expr: Optional[str] = None,
+    dense_metric_type: str = "IP",
+    sparse_drop_ratio: float = 0.2,
+    dense_ef: int = 128,
     ctx: Context = None,
 ) -> str:
     """
-    Perform hybrid search combining text and vector search.
+    Perform hybrid search combining BM25 text search and dense vector search with RRF ranking.
 
     Args:
         collection_name: Name of collection to search
         query_text: Text query for BM25 search
-        text_field: Field name for text search
-        vector: Query vector for dense vector search
-        vector_field: Field name for vector search
+        text_field: Field name for sparse/BM25 search (use "sparse_embedding" for FRAG-Scraper)
+        vector: Pre-computed query vector for dense search
+        vector_field: Field name for dense vector search (use "embedding" for FRAG-Scraper)
         limit: Maximum number of results
         output_fields: Fields to return in results
         filter_expr: Optional filter expression
+        dense_metric_type: Metric for the dense search (default: "IP" for FRAG-Scraper)
+        sparse_drop_ratio: drop_ratio_search for BM25 (default: 0.2)
+        dense_ef: ef search param for HNSW (default: 128)
+
+    Note: If you do not have a pre-computed vector, use milvus_frag_hybrid_search instead.
     """
     try:
         connector = ctx.request_context.lifespan_context.connector
@@ -753,6 +891,9 @@ async def milvus_hybrid_search(
             limit=limit,
             output_fields=output_fields,
             filter_expr=filter_expr,
+            dense_metric_type=dense_metric_type,
+            sparse_drop_ratio=sparse_drop_ratio,
+            dense_ef=dense_ef,
         )
 
         output = (
@@ -805,6 +946,97 @@ async def milvus_text_similarity_search(
         for result in results:
             output += f"{result}\n\n"
 
+        return output
+    except Exception as e:
+        return f"Error: {str(e)}"
+
+
+@mcp.tool()
+async def milvus_semantic_search(
+    collection_name: str,
+    query_text: str,
+    limit: int = 5,
+    output_fields: Optional[list[str]] = None,
+    vector_field: str = "embedding",
+    metric_type: str = "IP",
+    filter_expr: Optional[str] = None,
+    ctx: Context = None,
+) -> str:
+    """
+    Perform semantic (dense vector) search by automatically embedding the query text
+    using nomic-embed-text-v1.5 (768-dim). This is the recommended tool for conceptual
+    or semantic similarity search against FRAG-Scraper collections.
+
+    Args:
+        collection_name: Name of the collection to search
+        query_text: Natural language query to embed and search
+        limit: Maximum number of results to return
+        output_fields: Fields to include in results
+        vector_field: Name of the dense vector field (default: "embedding" for FRAG-Scraper)
+        metric_type: Distance metric — use "IP" for FRAG-Scraper collections
+        filter_expr: Optional Milvus boolean filter expression
+    """
+    try:
+        connector = ctx.request_context.lifespan_context.connector
+        results = await connector.semantic_search(
+            collection_name=collection_name,
+            query_text=query_text,
+            limit=limit,
+            output_fields=output_fields,
+            vector_field=vector_field,
+            metric_type=metric_type,
+            filter_expr=filter_expr,
+        )
+        output = f"Semantic search results for '{query_text}' in '{collection_name}':\n\n"
+        for result in results:
+            output += f"{result}\n\n"
+        return output
+    except Exception as e:
+        return f"Error: {str(e)}"
+
+
+@mcp.tool()
+async def milvus_frag_hybrid_search(
+    collection_name: str,
+    query_text: str,
+    limit: int = 10,
+    output_fields: Optional[list[str]] = None,
+    filter_expr: Optional[str] = None,
+    ctx: Context = None,
+) -> str:
+    """
+    Perform hybrid search (BM25 + dense vector, RRF-ranked) optimised for
+    FRAG-Scraper collections: 'azure_tickets' and 'knowledge_base_articles'.
+
+    All field names, metric types, and search parameters are pre-configured.
+    The query text is automatically embedded — no pre-computed vector required.
+
+    Use filter_expr to narrow results to a specific application, state, domain, etc.
+
+    Example filters:
+      - 'application == "nre" && state == "Active"'
+      - 'work_item_type == "Bug" && priority <= 2'
+      - 'kb_domain == "consignment"'
+
+    Args:
+        collection_name: "azure_tickets" or "knowledge_base_articles"
+        query_text: Natural language search query
+        limit: Maximum number of results to return
+        output_fields: Fields to include in results
+        filter_expr: Optional Milvus boolean filter expression
+    """
+    try:
+        connector = ctx.request_context.lifespan_context.connector
+        results = await connector.frag_hybrid_search(
+            collection_name=collection_name,
+            query_text=query_text,
+            limit=limit,
+            output_fields=output_fields,
+            filter_expr=filter_expr,
+        )
+        output = f"FRAG hybrid search results for '{query_text}' in '{collection_name}':\n\n"
+        for result in results:
+            output += f"{result}\n\n"
         return output
     except Exception as e:
         return f"Error: {str(e)}"
@@ -999,7 +1231,7 @@ def parse_arguments():
         "--milvus-token", type=str, default=None, help="Milvus authentication token"
     )
     parser.add_argument(
-        "--milvus-db", type=str, default="default", help="Milvus database name"
+        "--milvus-db", type=str, default="FRAG", help="Milvus database name"
     )
     parser.add_argument("--sse", action="store_true", help="Enable SSE mode")
     parser.add_argument(
