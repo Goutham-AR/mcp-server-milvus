@@ -5,6 +5,7 @@ from typing import Any, AsyncIterator, Optional, List
 from dotenv import load_dotenv
 import json
 from mcp.server.fastmcp.server import FastMCP, Context
+from mcp.server.transport_security import TransportSecuritySettings
 from pymilvus import (
     MilvusClient,
     DataType,
@@ -166,7 +167,10 @@ class MilvusConnector:
         """
         try:
             if metric_type.upper() == "BM25":
-                search_params = {"metric_type": "BM25", "params": {"drop_ratio_search": 0.2}}
+                search_params = {
+                    "metric_type": "BM25",
+                    "params": {"drop_ratio_search": 0.2},
+                }
             else:
                 search_params = {"metric_type": metric_type, "params": {"nprobe": 10}}
 
@@ -214,8 +218,14 @@ class MilvusConnector:
             dense_ef: ef search param for HNSW (default: 128)
         """
         try:
-            sparse_params = {"metric_type": "BM25", "params": {"drop_ratio_search": sparse_drop_ratio}}
-            dense_params = {"metric_type": dense_metric_type, "params": {"ef": dense_ef}}
+            sparse_params = {
+                "metric_type": "BM25",
+                "params": {"drop_ratio_search": sparse_drop_ratio},
+            }
+            dense_params = {
+                "metric_type": dense_metric_type,
+                "params": {"ef": dense_ef},
+            }
             # BM25 search request
             sparse_request = AnnSearchRequest(
                 data=[query_text],
@@ -352,7 +362,7 @@ class MilvusConnector:
         metric_type: str = "COSINE",
         field_schema: list[dict[str, Any]] = None,
         index_params: list[dict[str, Any]] = None,
-        **kwargs: Any
+        **kwargs: Any,
     ) -> bool:
         """
         Create a new collection with quick setup or customized schema.
@@ -386,12 +396,16 @@ class MilvusConnector:
                 "enable_dynamic_field": kwargs.get("enable_dynamic_field", True),
             }
             if "partition_key_isolation" in kwargs:
-                schema_kwargs["partition_key_isolation"] = kwargs["partition_key_isolation"]
+                schema_kwargs["partition_key_isolation"] = kwargs[
+                    "partition_key_isolation"
+                ]
 
             if field_schema is not None:
                 schema = MilvusClient.create_schema(**schema_kwargs)
                 for field_kwargs in field_schema:
-                    field_kwargs["datatype"] = getattr(DataType, field_kwargs["datatype"].upper())
+                    field_kwargs["datatype"] = getattr(
+                        DataType, field_kwargs["datatype"].upper()
+                    )
                     schema.add_field(**field_kwargs)
             else:
                 schema = None
@@ -411,7 +425,7 @@ class MilvusConnector:
                 metric_type=metric_type,
                 schema=schema,
                 index_params=built_index_params if index_params is not None else None,
-                **kwargs
+                **kwargs,
             )
 
             return True
@@ -705,7 +719,13 @@ async def server_lifespan(server: FastMCP) -> AsyncIterator[MilvusContext]:
         pass
 
 
-mcp = FastMCP(name="Milvus", lifespan=server_lifespan)
+mcp = FastMCP(
+    name="Milvus",
+    lifespan=server_lifespan,
+    transport_security=TransportSecuritySettings(
+        enable_dns_rebinding_protection=False,
+    ),
+)
 
 
 @mcp.tool()
@@ -987,7 +1007,9 @@ async def milvus_semantic_search(
             metric_type=metric_type,
             filter_expr=filter_expr,
         )
-        output = f"Semantic search results for '{query_text}' in '{collection_name}':\n\n"
+        output = (
+            f"Semantic search results for '{query_text}' in '{collection_name}':\n\n"
+        )
         for result in results:
             output += f"{result}\n\n"
         return output
@@ -1034,7 +1056,9 @@ async def milvus_frag_hybrid_search(
             output_fields=output_fields,
             filter_expr=filter_expr,
         )
-        output = f"FRAG hybrid search results for '{query_text}' in '{collection_name}':\n\n"
+        output = (
+            f"FRAG hybrid search results for '{query_text}' in '{collection_name}':\n\n"
+        )
         for result in results:
             output += f"{result}\n\n"
         return output
@@ -1085,7 +1109,7 @@ async def milvus_create_collection(
             metric_type=metric_type,
             field_schema=field_schema,
             index_params=index_params,
-            **(other_kwargs if other_kwargs is not None else {})
+            **(other_kwargs if other_kwargs is not None else {}),
         )
 
         return f"Collection '{collection_name}' created successfully"
@@ -1251,7 +1275,7 @@ def main():
     }
     if args.sse:
         mcp.settings.port = args.port
-        mcp.settings.host = "localhost"
+        mcp.settings.host = "0.0.0.0"
         mcp.run(transport="sse")
     else:
         mcp.run()
