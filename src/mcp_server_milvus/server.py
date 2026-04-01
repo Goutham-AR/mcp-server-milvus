@@ -1066,7 +1066,7 @@ async def milvus_frag_hybrid_search(
         return f"Error: {str(e)}"
 
 
-@mcp.tool()
+# @mcp.tool()
 async def milvus_create_collection(
     collection_name: str,
     auto_id: bool = True,
@@ -1117,7 +1117,7 @@ async def milvus_create_collection(
         return f"Error: {str(e)}"
 
 
-@mcp.tool()
+# @mcp.tool()
 async def milvus_insert_data(
     collection_name: str, data: list[dict[str, Any]], ctx: Context = None
 ) -> str:
@@ -1137,7 +1137,7 @@ async def milvus_insert_data(
         return f"Error: {str(e)}"
 
 
-@mcp.tool()
+# @mcp.tool()
 async def milvus_delete_entities(
     collection_name: str, filter_expr: str, ctx: Context = None
 ) -> str:
@@ -1159,7 +1159,7 @@ async def milvus_delete_entities(
         return f"Error: {str(e)}"
 
 
-@mcp.tool()
+# @mcp.tool()
 async def milvus_load_collection(
     collection_name: str, replica_number: int = 1, ctx: Context = None
 ) -> str:
@@ -1181,7 +1181,7 @@ async def milvus_load_collection(
         return f"Error: {str(e)}"
 
 
-@mcp.tool()
+# @mcp.tool()
 async def milvus_release_collection(collection_name: str, ctx: Context = None) -> str:
     """
     Release a collection from memory.
