@@ -751,6 +751,8 @@ async def milvus_text_search(
     """
     try:
         connector = ctx.request_context.lifespan_context.connector
+        if output_fields is None:
+            output_fields = ["document", "title", "source_url"]
         results = await connector.search_collection(
             collection_name=collection_name,
             query_text=query_text,
@@ -759,13 +761,11 @@ async def milvus_text_search(
             drop_ratio=drop_ratio,
             sparse_field=sparse_field,
         )
-
         output = (
             f"Search results for '{query_text}' in collection '{collection_name}':\n\n"
         )
         for result in results:
             output += f"{result}\n\n"
-
         return output
     except Exception as e:
         return f"Error: {str(e)}"
@@ -813,7 +813,6 @@ async def milvus_query(
         )
         for result in results:
             output += f"{result}\n\n"
-
         return output
     except Exception as e:
         return f"Error: {str(e)}"
@@ -860,7 +859,6 @@ async def milvus_vector_search(
         output = f"Vector search results for '{collection_name}':\n\n"
         for result in results:
             output += f"{result}\n\n"
-
         return output
     except Exception as e:
         return f"Error: {str(e)}"
@@ -921,7 +919,6 @@ async def milvus_hybrid_search(
         )
         for result in results:
             output += f"{result}\n\n"
-
         return output
     except Exception as e:
         return f"Error: {str(e)}"
@@ -965,7 +962,6 @@ async def milvus_text_similarity_search(
         output = f"Text similarity search results for '{query_text}' in '{collection_name}':\n\n"
         for result in results:
             output += f"{result}\n\n"
-
         return output
     except Exception as e:
         return f"Error: {str(e)}"
@@ -998,6 +994,8 @@ async def milvus_semantic_search(
     """
     try:
         connector = ctx.request_context.lifespan_context.connector
+        if output_fields is None:
+            output_fields = ["document", "title", "source_url"]
         results = await connector.semantic_search(
             collection_name=collection_name,
             query_text=query_text,
@@ -1049,6 +1047,8 @@ async def milvus_frag_hybrid_search(
     """
     try:
         connector = ctx.request_context.lifespan_context.connector
+        if output_fields is None:
+            output_fields = ["document", "title", "source_url"]
         results = await connector.frag_hybrid_search(
             collection_name=collection_name,
             query_text=query_text,
