@@ -6,6 +6,8 @@ This repository contains a MCP server that provides access to [Milvus](https://m
 
 ![MCP with Milvus](Claude_mcp+1080.gif)
 
+> **Note:** This is a heavily customised fork of the upstream [zilliztech/mcp-server-milvus](https://github.com/zilliztech/mcp-server-milvus), tailored to work with the custom data.
+
 ## Prerequisites
 
 Before using this MCP server, ensure you have:
@@ -226,49 +228,91 @@ The server provides the following tools:
 
 ### Search and Query Operations
 
-- `milvus_text_search`: Search for documents using full text search
+- `milvus_text_search`: BM25 full-text search on a collection
 
   - Parameters:
     - `collection_name`: Name of collection to search
     - `query_text`: Text to search for
-    - `limit`: The maximum number of results to return (default: 5)
+    - `limit`: The maximum number of results to return (default: `5`)
     - `output_fields`: Fields to include in results
-    - `drop_ratio`: Proportion of low-frequency terms to ignore (0.0-1.0)
-- `milvus_vector_search`: Perform vector similarity search on a collection
+    - `drop_ratio`: Proportion of low-frequency terms to ignore (0.0–1.0, default: `0.2`)
+    - `sparse_field`: Name of the sparse vector field (default: `"sparse_embedding"`)
+
+- `milvus_vector_search`: Dense vector similarity search using a pre-computed query vector
+
   - Parameters:
     - `collection_name`: Name of collection to search
-    - `vector`: Query vector
-    - `vector_field`: Field name for vector search (default: "vector")
-    - `limit`: The maximum number of results to return (default: 5)
+    - `vector`: Pre-computed query vector (list of floats)
+    - `vector_field`: Field name for vector search (default: `"embedding"`)
+    - `limit`: The maximum number of results to return (default: `5`)
     - `output_fields`: Fields to include in results
-    - `filter_expr`: Filter expression
-    - `metric_type`: Distance metric (COSINE, L2, IP) (default: "COSINE")
-- `milvus_hybrid_search`: Perform hybrid search on a collection
+    - `filter_expr`: Optional filter expression
+    - `metric_type`: Distance metric — use `"IP"` for FRAG-Scraper collections (default: `"COSINE"`)
+
+  > **Note**: If you do not have a pre-computed vector, use `milvus_semantic_search` instead.
+
+- `milvus_semantic_search` ⭐ **New**: Semantic dense search — automatically embeds the query using `nomic-ai/nomic-embed-text-v1.5` (768-dim)
+
   - Parameters:
     - `collection_name`: Name of collection to search
-    - `query_text`: Text query for search
-    - `text_field`: Field name for text search
-    - `vector`: Vector of the text query
-    - `vector_field`: Field name for vector search
-    - `limit`: The maximum number of results to return
+    - `query_text`: Natural language query
+    - `limit`: The maximum number of results to return (default: `5`)
     - `output_fields`: Fields to include in results
-    - `filter_expr`: Filter expression
-- `milvus_text_similarity_search`: Perform text similarity search on a collection
-  > **Note**: This tool is only supported in Milvus 2.6.0 and above. And you need to set the embedding function at the Milvus server. See [Embedding Function](https://milvus.io/docs/embedding-function-overview.md#Embedding-Function-Overview) for more details.
+    - `vector_field`: Dense vector field name (default: `"embedding"`)
+    - `metric_type`: Distance metric (default: `"IP"` for FRAG-Scraper)
+    - `filter_expr`: Optional filter expression
+
+- `milvus_hybrid_search`: Hybrid BM25 + dense search with RRF ranking (requires pre-computed vector)
+
+  - Parameters:
+    - `collection_name`: Name of collection to search
+    - `query_text`: Text query for BM25 search
+    - `text_field`: Field name for sparse/BM25 search (use `"sparse_embedding"` for FRAG-Scraper)
+    - `vector`: Pre-computed query vector
+    - `vector_field`: Field name for dense search (use `"embedding"` for FRAG-Scraper)
+    - `limit`: The maximum number of results to return (default: `5`)
+    - `output_fields`: Fields to include in results
+    - `filter_expr`: Optional filter expression
+    - `dense_metric_type`: Metric for the dense search (default: `"IP"`)
+    - `sparse_drop_ratio`: BM25 drop ratio at search time (default: `0.2`)
+    - `dense_ef`: HNSW `ef` search param (default: `128`)
+
+  > **Note**: If you do not have a pre-computed vector, use `milvus_frag_hybrid_search` instead.
+
+- `milvus_frag_hybrid_search` ⭐ **New**: Zero-configuration hybrid search pre-wired for FRAG-Scraper collections. Automatically embeds the query — no vector required.
+
+  - Parameters:
+    - `collection_name`: `"azure_tickets"` or `"knowledge_base_articles"`
+    - `query_text`: Natural language search query
+    - `limit`: The maximum number of results to return (default: `10`)
+    - `output_fields`: Fields to include in results
+    - `filter_expr`: Optional Milvus boolean filter expression
+
+  Example filters:
+  - `'application == "nre" && state == "Active"'`
+  - `'work_item_type == "Bug" && priority <= 2'`
+  - `'kb_domain == "consignment"'`
+
+- `milvus_text_similarity_search`: Generic ANN search using text as query data
+
+  > **Note**: This tool is only supported in Milvus 2.6.0 and above. See [Embedding Function](https://milvus.io/docs/embedding-function-overview.md#Embedding-Function-Overview) for details.
+
   - Parameters:
     - `collection_name`: Name of collection to search
     - `query_text`: Text query for similarity search
-    - `anns_field`: Field name for text search
-    - `limit`: The maximum number of results to return (default: 5)
+    - `anns_field`: Field name for the ANN search
+    - `limit`: The maximum number of results to return (default: `5`)
     - `output_fields`: Fields to include in results
-    - `metric_type`: Distance metric (COSINE, L2, IP) (default: "COSINE")
+    - `metric_type`: Distance metric — use `"BM25"` for sparse fields, `"COSINE"`/`"IP"`/`"L2"` for dense (default: `"COSINE"`)
     - `filter_expr`: Optional filter expression
-- `milvus_query`: Query collection using filter expressions
+
+- `milvus_query`: Query collection using scalar filter expressions
+
   - Parameters:
     - `collection_name`: Name of collection to query
-    - `filter_expr`: Filter expression (e.g. 'age > 20')
+    - `filter_expr`: Filter expression (e.g. `'priority <= 2 && state == "Active"'`)
     - `output_fields`: Fields to include in results
-    - `limit`: The maximum number of results to return (default: 10)
+    - `limit`: The maximum number of results to return (default: `10`)
 
 ### Collection Management
 
@@ -321,9 +365,9 @@ The server provides the following tools:
 
 ## Environment Variables
 
-- `MILVUS_URI`: Milvus server URI (can be set instead of --milvus-uri)
+- `MILVUS_URI`: Milvus server URI (can be set instead of `--milvus-uri`)
 - `MILVUS_TOKEN`: Optional authentication token
-- `MILVUS_DB`: Database name (defaults to "default")
+- `MILVUS_DB`: Database name (defaults to `"FRAG"` in this fork)
 
 ## Development
 
